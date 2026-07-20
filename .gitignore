@@ -1,0 +1,11 @@
+node_modules/
+main.js
+*.map
+data.json
+.agents/
+.claude/
+openspec/
+.superpowers/
+.vscode/
+.idea/
+.DS_Store
