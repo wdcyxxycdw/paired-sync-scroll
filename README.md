@@ -2,9 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Synchronize two paired Obsidian Live Preview notes by Markdown body line, with persistent alignment anchors for translations, parallel texts, and proofreading workflows.
-
-Paired Sync Scroll is designed for documents whose lengths differ. Instead of synchronizing by scroll percentage alone, it maps logical Markdown lines and lets you save multiple pair-specific alignment anchors that survive Obsidian restarts.
+Synchronize vertical movement between two paired Obsidian Live Preview notes. Ordinary scrolling applies the same actual pixel displacement to both panes, while a configurable modifier temporarily lets you scroll only the pane under the pointer.
 
 ## Requirements
 
@@ -12,7 +10,7 @@ Paired Sync Scroll is designed for documents whose lengths differ. Instead of sy
 - Exactly two visible, horizontally adjacent Markdown panes in the central workspace
 - Live Preview in both panes
 
-Sidebars do not affect eligibility. Source mode, Reading view, vertical splits, layouts with three or more visible central panes, pop-out windows, mobile, and horizontal scroll synchronization are not supported.
+Sidebars do not affect eligibility. Source mode, Reading view, vertical splits, layouts with three or more visible central panes, pop-out windows, mobile, and horizontal synchronization are not supported.
 
 ## Installation
 
@@ -26,14 +24,9 @@ After the plugin is accepted into the Obsidian Community directory:
 
 ### Manual installation
 
-1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/wdcyxxycdw/paired-sync-scroll/releases).
-2. Create this directory inside your vault:
-
-   ```text
-   .obsidian/plugins/paired-sync-scroll/
-   ```
-
-3. Copy the three downloaded files into that directory.
+1. Download `main.js` and `manifest.json` from the latest [GitHub Release](https://github.com/wdcyxxycdw/paired-sync-scroll/releases).
+2. Create `.obsidian/plugins/paired-sync-scroll/` inside your vault.
+3. Copy both files into that directory.
 4. Reload Obsidian, then enable **Paired Sync Scroll** under **Settings → Community plugins**.
 
 `versions.json` belongs in the source repository and is not an installation file.
@@ -42,18 +35,17 @@ After the plugin is accepted into the Obsidian Community directory:
 
 1. Open two different Markdown notes in a left/right split.
 2. Put both panes in Live Preview.
-3. Scroll each pane until the lines you want to align are at the top.
-4. Open the command palette and run **Paired Sync Scroll: Pair current left and right notes**.
-5. Scroll either note. The other note follows using the saved line mapping.
+3. Open the command palette and run **Paired Sync Scroll: Pair current left and right notes**.
+4. Scroll either note. The other pane moves by the same vertical pixel displacement from its own current position.
 
-Pairing two notes:
+Pairing:
 
-- writes a reciprocal `sync_scroll_pairs` property to both notes;
-- creates the initial anchor from their current top body lines;
-- stores the relationship and anchors in the plugin data file;
+- writes reciprocal `sync_scroll_pairs` properties to both notes;
+- stores only the directionless relationship in plugin data;
+- leaves both panes at their current positions;
 - starts bidirectional vertical synchronization automatically.
 
-A note can be paired with multiple other notes. Relationships are directionless, so swapping the notes between the left and right panes preserves their mapping. A note cannot be paired with itself.
+A note can be paired with multiple other notes. Swapping a pair between the left and right panes keeps the same relationship. A note cannot be paired with itself.
 
 Example frontmatter:
 
@@ -65,16 +57,24 @@ sync_scroll_pairs:
 ---
 ```
 
-## Commands
+## Scroll behavior
 
-- **Pair current left and right notes** — creates a relationship and its initial anchor.
-- **Unpair current left and right notes** — permanently removes the current relationship, its anchors, and the reciprocal frontmatter links. Other relationships on either note remain unchanged.
-- **Pause or resume current sync** — pauses or resumes only the current pair. An explicit pause survives temporary layout changes for the rest of the plugin session.
-- **Undo last anchor calibration** — restores the anchor set from before the latest successful calibration for the current pair. Undo history is cleared when Obsidian or the plugin reloads.
+Ordinary vertical movement is relative rather than position-based. When one pane moves by a number of pixels, the plugin applies the same pixel delta to the other pane from wherever it currently is.
 
-## Manual alignment
+This covers:
 
-Hold **Option/Alt** while wheel- or trackpad-scrolling one pane. During the gesture, only that pane moves. When you release the modifier, the plugin records the two top body lines as an anchor and resumes synchronization.
+- wheel and trackpad scrolling;
+- scrollbar dragging;
+- keyboard paging;
+- editor navigation that changes the vertical position.
+
+The panes do not need to share the same absolute position. If one pane reaches the top or bottom first, it remains clamped there while the other pane can continue moving.
+
+Opening, restoring, or temporarily leaving an eligible layout never realigns either pane. The plugin resumes from the positions currently visible.
+
+## Independent scrolling
+
+Hold **Option/Alt** while wheel- or trackpad-scrolling a pane to move only that pane. Releasing the modifier leaves both panes exactly where they are. The next ordinary scroll propagates only the new movement; it does not copy the offset accumulated during independent scrolling.
 
 The modifier can be changed under **Settings → Paired Sync Scroll** to:
 
@@ -83,31 +83,32 @@ The modifier can be changed under **Settings → Paired Sync Scroll** to:
 - Shift
 - Disabled
 
-Only vertical wheel or trackpad movement creates an anchor. A gesture that does not change the top logical line creates nothing. Scrollbar dragging, keyboard paging, and editor navigation remain normal synchronized operations.
+Inside an active paired session, the plugin intercepts the selected modifier gesture so `Shift` remains vertical instead of becoming horizontal scrolling and `Cmd/Ctrl` does not trigger zoom. Outside an active session, or when disabled, native behavior is unchanged.
 
-A candidate anchor is rejected if it would create duplicate endpoints, reverse the anchor order, or overlap mapped intervals. The plugin then keeps the previous mapping, realigns the following pane, shows a notice, and briefly highlights the neighboring conflict lines.
+## Commands
 
-## Line mapping
+- **Pair current left and right notes** — creates the relationship and reciprocal frontmatter links without moving either pane.
+- **Unpair current left and right notes** — permanently removes the current relationship and its reciprocal frontmatter links. Other relationships remain unchanged.
 
-- YAML frontmatter lines do not count.
-- The first Markdown body line is logical line 1.
-- Blank body lines count.
-- Before the first anchor, equal line numbers map to each other.
-- Each anchor starts a constant-offset segment and affects only the interval before the next anchor.
-- Anchors must remain strictly increasing and one-to-one in both notes.
-- Reverse-mapping gaps snap to the nearest exact boundary.
-- Targets beyond the end of a note stop at its final body line.
-
-The plugin uses CodeMirror's visible line blocks when available. If rendered content such as an image, embed, or widget prevents an exact reading at the viewport top, it uses the nearest locatable body line. If a target is inside folded content, the required folds in the following pane are expanded and remain expanded.
+There is no pause state or alignment/calibration command. Use the independent-scroll modifier whenever one pane should move temporarily on its own.
 
 ## Editing and file lifecycle
 
-- Inserting or deleting body lines before an anchor shifts later anchors on that note.
-- Deleting or replacing an anchor's own line removes that anchor. The interval falls back to the preceding anchor or equal-line mapping.
-- Normal editing never creates anchors.
-- Renaming or moving a paired note inside the vault updates stored paths, preserves anchors, and rewrites reciprocal links.
-- Deleting a paired file retains the relationship and anchors. Recreating a Markdown file at the tracked path allows synchronization to resume.
+- Editing note contents does not require synchronization metadata updates.
+- Renaming or moving a paired note inside the vault updates the stored path and reciprocal links.
+- Temporarily deleting a paired file retains the relationship. Recreating a Markdown file at the tracked path allows the relationship to resume.
 - Use **Unpair current left and right notes** before deleting a relationship permanently.
+
+## Data migration
+
+The current data schema stores only pair paths and the independent-scroll modifier. When upgrading from the anchor-based version, the plugin:
+
+- preserves valid note relationships;
+- preserves the configured modifier;
+- permanently removes all stored anchors and obsolete calibration fields;
+- saves the normalized version 2 data immediately.
+
+Downgrading cannot restore deleted anchor records.
 
 ## Data storage and privacy
 
@@ -116,9 +117,9 @@ Paired Sync Scroll works entirely offline. It does not make network requests, co
 The plugin writes:
 
 - reciprocal `sync_scroll_pairs` properties in paired Markdown notes;
-- settings, pair paths, and line anchors to `.obsidian/plugins/paired-sync-scroll/data.json`.
+- settings and pair paths to `.obsidian/plugins/paired-sync-scroll/data.json`.
 
-Disabling or uninstalling the plugin does not automatically remove frontmatter already written to notes. To cleanly remove a relationship, open the two notes in an eligible layout and run **Unpair current left and right notes** first. To remove the plugin completely, disable it and delete `.obsidian/plugins/paired-sync-scroll/` after unpairing any relationships you no longer want in frontmatter.
+Disabling or uninstalling the plugin does not automatically remove frontmatter already written to notes. To cleanly remove a relationship, open the two notes in an eligible layout and run **Unpair current left and right notes** first.
 
 ## Troubleshooting
 
@@ -128,19 +129,15 @@ Confirm that exactly two Markdown panes are visible side by side in the central 
 
 ### Scrolling does not synchronize
 
-Confirm that the notes are paired and that the current sync is not paused. Temporary layout changes silently suspend synchronization; restoring an eligible layout resumes it automatically.
+Confirm that the notes are paired and currently displayed in an eligible layout. Temporary layout changes silently suspend synchronization; restoring an eligible layout resumes from both panes' current positions.
 
-### Manual alignment creates no anchor
+### Independent scrolling does not activate
 
-The configured modifier must be held during a vertical wheel or trackpad gesture, and the pane's top logical line must actually change before the modifier is released.
+Confirm that the configured modifier is not disabled and hold it while using a wheel or trackpad inside one of the two active paired panes.
 
-### The target line is not exact
+### The panes no longer show corresponding content
 
-Rendered widgets and embedded content can make an exact source line unavailable at the viewport edge. The plugin intentionally falls back to the nearest locatable logical line.
-
-## How this differs from percentage-based synchronization
-
-Paired Sync Scroll is focused on long-lived note pairs whose content lengths differ. Its mapping is based on Markdown body lines, supports multiple persistent anchors per pair, maintains anchors when body lines are edited, and records reciprocal note relationships in frontmatter. This makes it suitable for source/translation and draft/proofread pairs where proportional scroll positions are not enough.
+Independent scrolling intentionally creates an offset that ordinary scrolling preserves. Hold the modifier and adjust either pane again if you want a different visual alignment.
 
 ## Development
 

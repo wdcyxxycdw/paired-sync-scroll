@@ -3,7 +3,7 @@
   "name": "Paired Sync Scroll",
   "version": "0.1.0",
   "minAppVersion": "1.8.4",
-  "description": "Synchronize vertical scrolling between paired Live Preview notes with persistent line anchors.",
+  "description": "Synchronize paired Live Preview notes with equal pixel movement and modifier-held independent scrolling.",
   "author": "wdcyxxycdw",
   "authorUrl": "https://github.com/wdcyxxycdw",
   "isDesktopOnly": true

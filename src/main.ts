@@ -5,21 +5,18 @@ import {
   TFile
 } from "obsidian";
 
-import { applyBodyLineEdit } from "./core/anchor-mapping";
-import { CalibrationUndo } from "./core/calibration-undo";
 import {
   createEmptyData,
   DEFAULT_SETTINGS,
-  normalizePluginData,
-  type CalibrationModifier,
+  normalizePluginState,
+  serializePluginState,
+  type IndependentScrollModifier,
   type PluginData,
   type SyncScrollSettings
 } from "./core/models";
-import { PairStore, pairKey } from "./core/pair-store";
-import { orientInitialPair } from "./core/pairing";
+import { PairStore } from "./core/pair-store";
 import { reconcilePairLinks } from "./core/relationship-reconciler";
 import { SyncSessionCoordinator } from "./core/sync-session";
-import { calculateBodyLineEdit } from "./core/text-diff";
 import { syncScrollEditorExtensions } from "./obsidian/editor-extension";
 import { ObsidianPaneAdapter } from "./obsidian/pane-adapter";
 import { ObsidianRelationshipAdapter } from "./obsidian/relationship-adapter";
@@ -30,8 +27,6 @@ export default class SyncScrollPlugin extends Plugin {
 
   private data: PluginData = createEmptyData();
   private pairStore = new PairStore();
-  private readonly undo = new CalibrationUndo();
-  private readonly previousDocuments = new Map<string, string>();
   private paneAdapter!: ObsidianPaneAdapter;
   private relationshipAdapter!: ObsidianRelationshipAdapter;
   private session!: SyncSessionCoordinator<MarkdownView>;
@@ -44,23 +39,25 @@ export default class SyncScrollPlugin extends Plugin {
     this.session = new SyncSessionCoordinator(
       this.paneAdapter,
       this.pairStore,
-      this.undo,
-      () => this.settings.calibrationModifier,
-      () => this.persistData(),
-      (message) => new Notice(message)
+      () => this.settings.independentScrollModifier
     );
 
     this.registerEditorExtension(syncScrollEditorExtensions);
-    this.seedOpenDocuments();
     this.addSettingTab(new SyncScrollSettingTab(this.app, this));
     this.registerCommands();
     this.registerWorkspaceEvents();
     this.registerVaultEvents();
     this.registerDomEvent(window, "keydown", (event) => {
-      void this.session.onModifierKeyChange(event);
+      this.session.onModifierKeyChange(event);
     });
     this.registerDomEvent(window, "keyup", (event) => {
-      void this.session.onModifierKeyChange(event);
+      this.session.onModifierKeyChange(event);
+    });
+    this.registerDomEvent(window, "blur", () => {
+      this.session.resetIndependentScroll();
+    });
+    this.registerDomEvent(window, "focus", () => {
+      this.session.resetIndependentScroll();
     });
     this.app.workspace.onLayoutReady(() => {
       void this.restorePairsDeclaredForOpenFiles().then(async () => {
@@ -72,11 +69,11 @@ export default class SyncScrollPlugin extends Plugin {
 
   onunload(): void {
     this.session?.destroy();
-    this.undo.clear();
   }
 
-  async updateCalibrationModifier(modifier: CalibrationModifier): Promise<void> {
-    this.settings.calibrationModifier = modifier;
+  async updateIndependentScrollModifier(modifier: IndependentScrollModifier): Promise<void> {
+    this.session.resetIndependentScroll();
+    this.settings.independentScrollModifier = modifier;
     await this.persistData();
   }
 
@@ -91,23 +88,6 @@ export default class SyncScrollPlugin extends Plugin {
       name: "Unpair current left and right notes",
       callback: () => void this.unpairCurrentPanes()
     });
-    this.addCommand({
-      id: "toggle-current-sync",
-      name: "Pause or resume current sync",
-      callback: () => {
-        const paused = this.session.togglePause();
-        if (paused === null) {
-          new Notice("No active live preview sync session.");
-          return;
-        }
-        new Notice(paused ? "Current sync paused." : "Current sync resumed.");
-      }
-    });
-    this.addCommand({
-      id: "undo-last-anchor-calibration",
-      name: "Undo last anchor calibration",
-      callback: () => void this.undoLastCalibration()
-    });
   }
 
   private registerWorkspaceEvents(): void {
@@ -116,25 +96,11 @@ export default class SyncScrollPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("active-leaf-change", refresh));
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
       if (file) {
-        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-        if (view?.file?.path === file.path) {
-          this.previousDocuments.set(file.path, view.editor.getValue());
-        } else {
-          void this.app.vault.cachedRead(file).then((text) => {
-            this.previousDocuments.set(file.path, text);
-          });
-        }
         void this.restorePairsDeclaredBy(file);
       }
       refresh();
     }));
     this.registerEvent(this.app.workspace.on("resize", refresh));
-    this.registerEvent(this.app.workspace.on("editor-change", (editor, info) => {
-      const file = info.file;
-      if (file) {
-        void this.maintainAnchorsAfterEditorChange(file, editor.getValue());
-      }
-    }));
   }
 
   private registerVaultEvents(): void {
@@ -155,7 +121,6 @@ export default class SyncScrollPlugin extends Plugin {
     }));
     this.registerEvent(this.app.vault.on("delete", (file) => {
       if (file instanceof TFile) {
-        this.previousDocuments.delete(file.path);
         this.queueRelationshipReconciliation();
         this.session.refresh();
       }
@@ -185,17 +150,7 @@ export default class SyncScrollPlugin extends Plugin {
     }
 
     await this.relationshipAdapter.addReciprocalPair(firstPath, secondPath);
-    const orientation = orientInitialPair(
-      firstPath,
-      this.paneAdapter.topLogicalLine(pair.first),
-      secondPath,
-      this.paneAdapter.topLogicalLine(pair.second)
-    );
-    this.pairStore.set(
-      orientation.firstPath,
-      orientation.secondPath,
-      [orientation.anchor]
-    );
+    this.pairStore.set(firstPath, secondPath);
     await this.persistData();
     this.session.refresh();
     new Notice("Current notes paired.");
@@ -226,7 +181,7 @@ export default class SyncScrollPlugin extends Plugin {
         throw new Error("Both paired notes must exist before they can be unpaired.");
       }
     } catch {
-      this.pairStore.set(record.files[0], record.files[1], record.anchors);
+      this.pairStore.set(record.files[0], record.files[1]);
       await this.persistData();
       await this.reconcileRelationships();
       this.session.refresh();
@@ -234,18 +189,8 @@ export default class SyncScrollPlugin extends Plugin {
       return;
     }
 
-    this.undo.discard(pairKey(firstPath, secondPath));
     this.session.refresh();
     new Notice("Current notes unpaired.");
-  }
-
-  private async undoLastCalibration(): Promise<void> {
-    const undone = await this.session.undoLatestCalibration();
-    new Notice(
-      undone
-        ? "Last anchor calibration undone."
-        : "No calibration to undo in this session."
-    );
   }
 
   private async restorePairsDeclaredForOpenFiles(): Promise<void> {
@@ -262,7 +207,7 @@ export default class SyncScrollPlugin extends Plugin {
       if (targetPath === file.path || this.pairStore.has(file.path, targetPath)) {
         continue;
       }
-      this.pairStore.set(file.path, targetPath, []);
+      this.pairStore.set(file.path, targetPath);
       changed = true;
     }
     if (changed) {
@@ -289,11 +234,6 @@ export default class SyncScrollPlugin extends Plugin {
 
   private async onVaultRename(file: TFile, oldPath: string): Promise<void> {
     const affectedPairs = this.pairStore.list().filter((pair) => pair.files.includes(oldPath));
-    const oldDocument = this.previousDocuments.get(oldPath);
-    this.previousDocuments.delete(oldPath);
-    if (oldDocument !== undefined) {
-      this.previousDocuments.set(file.path, oldDocument);
-    }
     this.pairStore.rename(oldPath, file.path);
     for (const pair of affectedPairs) {
       const sourcePath = pair.files[0] === oldPath ? pair.files[1] : pair.files[0];
@@ -305,18 +245,9 @@ export default class SyncScrollPlugin extends Plugin {
   }
 
   private async onFileCreated(file: TFile): Promise<void> {
-    this.previousDocuments.set(file.path, await this.app.vault.cachedRead(file));
     await this.restorePairsDeclaredBy(file);
     await this.reconcileRelationships();
     this.session.refresh();
-  }
-
-  private seedOpenDocuments(): void {
-    for (const view of this.rootMarkdownViews()) {
-      if (view.file) {
-        this.previousDocuments.set(view.file.path, view.editor.getValue());
-      }
-    }
   }
 
   private rootMarkdownViews(): MarkdownView[] {
@@ -326,53 +257,19 @@ export default class SyncScrollPlugin extends Plugin {
       .flatMap((leaf) => leaf.view instanceof MarkdownView ? [leaf.view] : []);
   }
 
-  private async maintainAnchorsAfterEditorChange(file: TFile, nextText: string): Promise<void> {
-    const previousText = this.previousDocuments.get(file.path);
-    this.previousDocuments.set(file.path, nextText);
-    if (previousText === undefined || previousText === nextText) {
-      return;
-    }
-
-    const edit = calculateBodyLineEdit(previousText, nextText);
-    if (!edit) {
-      return;
-    }
-
-    let changed = false;
-    for (const pair of this.pairStore.list()) {
-      const side = pair.files[0] === file.path ? "a" : pair.files[1] === file.path ? "b" : null;
-      if (!side) {
-        continue;
-      }
-      const anchors = applyBodyLineEdit(pair.anchors, side, edit);
-      if (JSON.stringify(anchors) !== JSON.stringify(pair.anchors)) {
-        this.pairStore.updateAnchors(pair.files[0], pair.files[1], anchors);
-        changed = true;
-      }
-    }
-    if (changed) {
+  private async loadPluginData(): Promise<void> {
+    const loaded: unknown = await this.loadData();
+    const normalized = normalizePluginState(loaded);
+    this.settings = normalized.settings;
+    this.data = normalized.data;
+    this.pairStore = new PairStore(this.data);
+    if (normalized.migrated) {
       await this.persistData();
     }
   }
 
-  private async loadPluginData(): Promise<void> {
-    const loaded = await this.loadData() as Record<string, unknown> | null;
-    this.settings = {
-      ...DEFAULT_SETTINGS,
-      calibrationModifier: isCalibrationModifier(loaded?.calibrationModifier)
-        ? loaded.calibrationModifier
-        : DEFAULT_SETTINGS.calibrationModifier
-    };
-    this.data = normalizePluginData(loaded);
-    this.pairStore = new PairStore(this.data);
-  }
-
   private async persistData(): Promise<void> {
     this.data = this.pairStore.serialize();
-    await this.saveData({ ...this.data, ...this.settings });
+    await this.saveData(serializePluginState(this.data, this.settings));
   }
-}
-
-function isCalibrationModifier(value: unknown): value is CalibrationModifier {
-  return value === "alt" || value === "mod" || value === "shift" || value === "disabled";
 }

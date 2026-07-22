@@ -1,7 +1,10 @@
-import { applyAnchorCandidate, mapLogicalLine } from "./anchor-mapping";
 import { pairKey, PairStore } from "./pair-store";
-import type { CalibrationModifier, LineAnchor } from "./models";
-import type { CalibrationUndo } from "./calibration-undo";
+import type { IndependentScrollModifier } from "./models";
+
+const DOM_DELTA_PIXEL = 0;
+const DOM_DELTA_LINE = 1;
+const DOM_DELTA_PAGE = 2;
+const LINE_DELTA_PIXELS = 16;
 
 export interface ModifierEventLike {
   type?: string;
@@ -11,47 +14,44 @@ export interface ModifierEventLike {
   shiftKey: boolean;
 }
 
+export interface WheelEventLike extends ModifierEventLike {
+  deltaX: number;
+  deltaY: number;
+  deltaMode: number;
+  preventDefault(): void;
+}
+
 export interface SyncPaneAdapter<Pane extends object> {
   findEligiblePair(): { first: Pane; second: Pane } | null;
   path(pane: Pane): string;
-  isFocused(pane: Pane): boolean;
-  topLogicalLine(pane: Pane): number;
-  bodyLineCount(pane: Pane): number;
-  scrollLogicalLineToTop(pane: Pane, line: number): void;
+  scrollTop(pane: Pane): number;
+  viewportHeight(pane: Pane): number;
+  scrollByPixels(pane: Pane, delta: number): number;
   clearProgrammaticScroll(pane: Pane): void;
   consumeProgrammaticScroll(pane: Pane): boolean;
   addScrollListener(pane: Pane, listener: () => void): () => void;
   addWheelListener(pane: Pane, listener: (event: WheelEvent) => void): () => void;
-  flashLogicalLines(pane: Pane, lines: readonly number[]): void;
 }
 
 interface ActiveSession<Pane extends object> {
   first: Pane;
   second: Pane;
+  firstTop: number;
+  secondTop: number;
   pairKey: string;
-  paused: boolean;
   stopListeners: Array<() => void>;
-}
-
-interface CalibrationState<Pane extends object> {
-  pane: Pane;
-  startLine: number;
 }
 
 export class SyncSessionCoordinator<Pane extends object> {
   private active: ActiveSession<Pane> | null = null;
-  private calibrating: CalibrationState<Pane> | null = null;
+  private independentPane: Pane | null = null;
   private modifierDown = false;
-  private pausedPairKey: string | null = null;
   private activeOrderedPaths: [string, string] | null = null;
 
   constructor(
     private readonly adapter: SyncPaneAdapter<Pane>,
     private readonly pairStore: PairStore,
-    private readonly undo: CalibrationUndo,
-    private readonly getModifier: () => CalibrationModifier,
-    private readonly persist: () => Promise<void>,
-    private readonly notice: (message: string) => void
+    private readonly getModifier: () => IndependentScrollModifier
   ) {}
 
   refresh(): void {
@@ -65,11 +65,11 @@ export class SyncSessionCoordinator<Pane extends object> {
     const secondPath = this.adapter.path(pair.second);
     const currentPairKey = pairKey(firstPath, secondPath);
     if (
-      this.active?.first === pair.first &&
-      this.active.second === pair.second &&
-      this.active.pairKey === currentPairKey &&
-      this.activeOrderedPaths?.[0] === firstPath &&
-      this.activeOrderedPaths[1] === secondPath
+      this.active?.first === pair.first
+      && this.active.second === pair.second
+      && this.active.pairKey === currentPairKey
+      && this.activeOrderedPaths?.[0] === firstPath
+      && this.activeOrderedPaths[1] === secondPath
     ) {
       return;
     }
@@ -78,8 +78,9 @@ export class SyncSessionCoordinator<Pane extends object> {
     const active: ActiveSession<Pane> = {
       first: pair.first,
       second: pair.second,
+      firstTop: this.adapter.scrollTop(pair.first),
+      secondTop: this.adapter.scrollTop(pair.second),
       pairKey: currentPairKey,
-      paused: this.pausedPairKey === currentPairKey,
       stopListeners: []
     };
     active.stopListeners.push(
@@ -90,59 +91,19 @@ export class SyncSessionCoordinator<Pane extends object> {
     );
     this.active = active;
     this.activeOrderedPaths = [firstPath, secondPath];
-    this.alignFromFocusedPane();
   }
 
   hasActiveSession(): boolean {
     return this.active !== null;
   }
 
-  isPaused(): boolean {
-    return this.active?.paused ?? false;
-  }
-
-  togglePause(): boolean | null {
-    if (!this.active) {
-      return null;
-    }
-    this.active.paused = !this.active.paused;
-    this.pausedPairKey = this.active.paused
-      ? pairKey(this.adapter.path(this.active.first), this.adapter.path(this.active.second))
-      : null;
-    if (!this.active.paused) {
-      this.alignFromFocusedPane();
-    }
-    return this.active.paused;
-  }
-
   forgetPair(firstPath: string, secondPath: string): void {
-    const forgottenKey = pairKey(firstPath, secondPath);
-    if (this.pausedPairKey === forgottenKey) {
-      this.pausedPairKey = null;
-    }
-    if (this.active?.pairKey === forgottenKey) {
+    if (this.active?.pairKey === pairKey(firstPath, secondPath)) {
       this.stopActiveSession();
     }
   }
 
-  async undoLatestCalibration(): Promise<boolean> {
-    if (!this.active) {
-      return false;
-    }
-    const firstPath = this.adapter.path(this.active.first);
-    const secondPath = this.adapter.path(this.active.second);
-    const anchors = this.undo.take(pairKey(firstPath, secondPath));
-    const record = this.pairStore.get(firstPath, secondPath);
-    if (!anchors || !record) {
-      return false;
-    }
-    this.pairStore.updateAnchors(record.files[0], record.files[1], anchors);
-    await this.persist();
-    this.alignFromFocusedPane();
-    return true;
-  }
-
-  async onModifierKeyChange(event: ModifierEventLike): Promise<void> {
+  onModifierKeyChange(event: ModifierEventLike): void {
     if (!this.active || this.getModifier() === "disabled") {
       return;
     }
@@ -154,122 +115,94 @@ export class SyncSessionCoordinator<Pane extends object> {
     }
 
     if (event.type === "keyup" && this.modifierDown && !matches) {
-      this.modifierDown = false;
-      await this.finishCalibration();
+      this.resetIndependentScroll();
     }
   }
 
-  onWheel(pane: Pane, event: ModifierEventLike): void {
-    if (!this.active || this.active.paused || !this.matchesModifier(event)) {
+  resetIndependentScroll(): void {
+    this.modifierDown = false;
+    this.independentPane = null;
+    this.refreshBaselines();
+  }
+
+  onWheel(pane: Pane, event: WheelEventLike): void {
+    const active = this.active;
+    if (!active || (pane !== active.first && pane !== active.second)) {
       return;
     }
+
+    if (!this.matchesModifier(event)) {
+      if (this.independentPane) {
+        this.resetIndependentScroll();
+      }
+      this.adapter.clearProgrammaticScroll(pane);
+      return;
+    }
+
+    const delta = normalizeWheelDelta(event, this.adapter.viewportHeight(pane));
+    if (delta === 0) {
+      return;
+    }
+
+    event.preventDefault();
     this.adapter.clearProgrammaticScroll(pane);
-    this.calibrating ??= {
-      pane,
-      startLine: this.adapter.topLogicalLine(pane)
-    };
+    this.modifierDown = true;
+    this.independentPane = pane;
+    const actualTop = this.adapter.scrollByPixels(pane, delta);
+    this.setBaseline(pane, actualTop);
   }
 
   destroy(): void {
     this.stopActiveSession();
-    this.pausedPairKey = null;
   }
 
-  syncFrom(source: Pane, ignoreProgrammatic = false): void {
+  syncFrom(source: Pane): void {
     const active = this.active;
-    if (
-      !active ||
-      active.paused ||
-      this.calibrating?.pane === source ||
-      (source !== active.first && source !== active.second) ||
-      (!ignoreProgrammatic && this.adapter.consumeProgrammaticScroll(source))
-    ) {
+    if (!active || (source !== active.first && source !== active.second)) {
+      return;
+    }
+
+    const currentTop = this.adapter.scrollTop(source);
+    const previousTop = this.getBaseline(source);
+    this.setBaseline(source, currentTop);
+    if (this.adapter.consumeProgrammaticScroll(source) || this.independentPane === source) {
+      return;
+    }
+
+    const delta = currentTop - previousTop;
+    if (delta === 0) {
       return;
     }
 
     const target = source === active.first ? active.second : active.first;
-    const record = this.pairStore.get(this.adapter.path(source), this.adapter.path(target));
-    if (!record) {
-      return;
-    }
-
-    const direction = record.files[0] === this.adapter.path(source) ? "a-to-b" : "b-to-a";
-    const mapping = mapLogicalLine(
-      record.anchors,
-      direction,
-      this.adapter.topLogicalLine(source),
-      this.adapter.bodyLineCount(target)
-    );
-    this.adapter.scrollLogicalLineToTop(target, mapping.line);
+    const actualTargetTop = this.adapter.scrollByPixels(target, delta);
+    this.setBaseline(target, actualTargetTop);
   }
 
-  private async finishCalibration(): Promise<void> {
-    const active = this.active;
-    const calibration = this.calibrating;
-    this.calibrating = null;
-    if (!active || active.paused || !calibration) {
-      return;
+  private getBaseline(pane: Pane): number {
+    if (!this.active) {
+      return this.adapter.scrollTop(pane);
     }
-
-    const moved = calibration.pane;
-    if (this.adapter.topLogicalLine(moved) === calibration.startLine) {
-      return;
-    }
-    const other = moved === active.first ? active.second : active.first;
-    this.adapter.consumeProgrammaticScroll(moved);
-    this.adapter.consumeProgrammaticScroll(other);
-    const movedPath = this.adapter.path(moved);
-    const otherPath = this.adapter.path(other);
-    const record = this.pairStore.get(movedPath, otherPath);
-    if (!record) {
-      return;
-    }
-
-    const movedIsA = record.files[0] === movedPath;
-    const candidate: LineAnchor = movedIsA
-      ? {
-          aLine: this.adapter.topLogicalLine(moved),
-          bLine: this.adapter.topLogicalLine(other)
-        }
-      : {
-          aLine: this.adapter.topLogicalLine(other),
-          bLine: this.adapter.topLogicalLine(moved)
-        };
-    const result = applyAnchorCandidate(record.anchors, candidate);
-    if (!result.accepted) {
-      const direction = movedIsA ? "a-to-b" : "b-to-a";
-      const mapped = mapLogicalLine(
-        record.anchors,
-        direction,
-        this.adapter.topLogicalLine(moved),
-        this.adapter.bodyLineCount(other)
-      );
-      this.adapter.scrollLogicalLineToTop(other, mapped.line);
-      this.adapter.flashLogicalLines(
-        moved,
-        result.conflicts.map((anchor) => movedIsA ? anchor.aLine : anchor.bLine)
-      );
-      this.adapter.flashLogicalLines(
-        other,
-        result.conflicts.map((anchor) => movedIsA ? anchor.bLine : anchor.aLine)
-      );
-      this.notice("Calibration was not saved because it conflicts with neighboring anchors.");
-      return;
-    }
-
-    this.undo.save(pairKey(movedPath, otherPath), record.anchors);
-    this.pairStore.updateAnchors(record.files[0], record.files[1], result.anchors);
-    await this.persist();
+    return pane === this.active.first ? this.active.firstTop : this.active.secondTop;
   }
 
-  private alignFromFocusedPane(): void {
-    if (!this.active || this.active.paused) {
+  private setBaseline(pane: Pane, value: number): void {
+    if (!this.active) {
       return;
     }
-    const source = this.adapter.isFocused(this.active.second)
-      ? this.active.second
-      : this.active.first;
-    this.syncFrom(source, true);
+    if (pane === this.active.first) {
+      this.active.firstTop = value;
+    } else if (pane === this.active.second) {
+      this.active.secondTop = value;
+    }
+  }
+
+  private refreshBaselines(): void {
+    if (!this.active) {
+      return;
+    }
+    this.active.firstTop = this.adapter.scrollTop(this.active.first);
+    this.active.secondTop = this.adapter.scrollTop(this.active.second);
   }
 
   private matchesModifier(event: ModifierEventLike): boolean {
@@ -289,7 +222,27 @@ export class SyncSessionCoordinator<Pane extends object> {
     this.active?.stopListeners.forEach((stop) => stop());
     this.active = null;
     this.activeOrderedPaths = null;
-    this.calibrating = null;
+    this.independentPane = null;
     this.modifierDown = false;
+  }
+}
+
+export function normalizeWheelDelta(
+  event: Pick<WheelEventLike, "deltaX" | "deltaY" | "deltaMode" | "shiftKey">,
+  viewportHeight: number
+): number {
+  const inputDelta = event.deltaY !== 0
+    ? event.deltaY
+    : event.shiftKey
+      ? event.deltaX
+      : 0;
+  switch (event.deltaMode) {
+    case DOM_DELTA_LINE:
+      return inputDelta * LINE_DELTA_PIXELS;
+    case DOM_DELTA_PAGE:
+      return inputDelta * viewportHeight;
+    case DOM_DELTA_PIXEL:
+    default:
+      return inputDelta;
   }
 }

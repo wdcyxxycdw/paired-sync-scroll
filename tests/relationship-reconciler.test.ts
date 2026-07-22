@@ -39,7 +39,7 @@ describe("relationship reconciliation", () => {
     relations.links.set("b.md", ["[[Other]]"]);
 
     await reconcilePairLinks(relations, [
-      { files: ["a.md", "b.md"], anchors: [] }
+      { files: ["a.md", "b.md"] }
     ]);
 
     expect(relations.links.get("a.md")).toEqual(["[[b]]"]);
@@ -52,7 +52,7 @@ describe("relationship reconciliation", () => {
     relations.links.set("folder/b.md", ["[[a]]"]);
 
     await reconcilePairLinks(relations, [
-      { files: ["a.md", "folder/b.md"], anchors: [] }
+      { files: ["a.md", "folder/b.md"] }
     ]);
 
     expect(relations.writes).toEqual([]);
@@ -64,7 +64,7 @@ describe("relationship reconciliation", () => {
     relations.links.set("a.md", []);
 
     await reconcilePairLinks(relations, [
-      { files: ["a.md", "missing.md"], anchors: [] }
+      { files: ["a.md", "missing.md"] }
     ]);
 
     expect(relations.links.get("a.md")).toEqual(["[[missing]]"]);
@@ -76,7 +76,7 @@ describe("relationship reconciliation", () => {
     relations.links.set("a.md", ["[[missing]]", "[[folder/missing]]", "[[Other]]"]);
 
     await reconcilePairLinks(relations, [
-      { files: ["a.md", "folder/missing.md"], anchors: [] }
+      { files: ["a.md", "folder/missing.md"] }
     ]);
 
     expect(relations.links.get("a.md")).toEqual(["[[missing]]", "[[Other]]"]);

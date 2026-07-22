@@ -1,4 +1,0 @@
-.sync-scroll-anchor-conflict {
-  background-color: color-mix(in srgb, var(--background-modifier-error) 28%, transparent);
-  box-shadow: inset 3px 0 0 var(--text-error);
-}

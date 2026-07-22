@@ -4,6 +4,24 @@ All notable changes to Paired Sync Scroll are documented here.
 
 Paired Sync Scroll 的重要版本变化记录于此。
 
+## Unreleased
+
+### English
+
+- Replace logical-line and anchor mapping with equal vertical pixel-delta synchronization from each pane's current position.
+- Add modifier-held independent scrolling that leaves both panes in place on release; keep Option/Alt, Cmd/Ctrl, Shift, and Disabled choices.
+- Remove anchor creation, persistence, validation, edit maintenance, conflict highlighting, calibration undo, and pause/resume state.
+- Migrate stored data to version 2, preserving note pairs and the modifier preference while permanently deleting legacy anchors.
+- Keep pairing, unpairing, reciprocal `sync_scroll_pairs` links, rename continuity, and automatic eligible-layout recovery.
+
+### 简体中文
+
+- 使用双方当前位置之间的相同垂直像素位移同步，取代逻辑行和锚点映射。
+- 增加按住修饰键的单侧独立滚动；松键时双方保持原位，并保留 Option/Alt、Cmd/Ctrl、Shift 和 Disabled 选项。
+- 移除锚点创建、持久化、校验、编辑维护、冲突高亮、校正撤销以及暂停/恢复状态。
+- 将持久化数据迁移到版本 2，保留笔记配对和修饰键偏好，永久删除旧锚点。
+- 保留配对、解除配对、双方 `sync_scroll_pairs` 引用、重命名连续性和合格布局自动恢复。
+
 ## 0.1.0 — 2026-07-20
 
 ### English

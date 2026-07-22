@@ -1,28 +1,21 @@
 export class ProgrammaticScrollGuard<Key extends object> {
-  private readonly markedAt = new WeakMap<Key, number>();
+  private readonly expectedPositions = new WeakMap<Key, number>();
 
-  constructor(
-    private readonly now: () => number = () => Date.now(),
-    private readonly timeoutMs = 200
-  ) {}
-
-  mark(key: Key): void {
-    this.markedAt.set(key, this.now());
+  mark(key: Key, expectedPosition: number): void {
+    this.expectedPositions.set(key, expectedPosition);
   }
 
   clear(key: Key): void {
-    this.markedAt.delete(key);
+    this.expectedPositions.delete(key);
   }
 
-  consume(key: Key): boolean {
-    const markedAt = this.markedAt.get(key);
-    if (markedAt === undefined) {
+  consume(key: Key, actualPosition: number): boolean {
+    const expectedPosition = this.expectedPositions.get(key);
+    if (expectedPosition === undefined) {
       return false;
     }
-    if (this.now() - markedAt <= this.timeoutMs) {
-      return true;
-    }
-    this.markedAt.delete(key);
-    return false;
+
+    this.expectedPositions.delete(key);
+    return Math.abs(expectedPosition - actualPosition) < 0.5;
   }
 }
